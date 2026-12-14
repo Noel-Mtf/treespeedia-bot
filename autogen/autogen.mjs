@@ -5,6 +5,7 @@ const T0=Date.now(),left=()=>MAX_MIN*60000-(Date.now()-T0),sleep=ms=>new Promise
 if(!KEYS.length)throw new Error("GEMINI_KEYS hiányzik");
 admin.initializeApp({credential:admin.credential.cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT))});
 const db=admin.firestore(),TS=()=>admin.firestore.FieldValue.serverTimestamp();
+{const mr=db.doc("meta/autogen"),ms=await mr.get();if(process.env.FORCE!=="true"&&ms.exists&&Date.now()-ms.data().ts<45*60000){console.log("Nemrég futott, kihagyom.");process.exit(0)}await mr.set({ts:Date.now()})}
 const norm=s=>s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^a-z0-9 ]+/g," ").replace(/\s+/g," ").trim();
 const slug=t=>t.trim().replace(/\s+/g,"_").replace(/[\/?#\[\]%\\]/g,"");
 const ST={type:"STRING"},SA=i=>({type:"ARRAY",items:i}),SO=p=>({type:"OBJECT",properties:p,required:Object.keys(p)});
