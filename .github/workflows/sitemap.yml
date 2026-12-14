@@ -1,0 +1,23 @@
+name: Automata Sitemap Frissites
+
+on:
+  schedule:
+    - cron: '0 2 * * *' # Minden ejjel 2:00-kor (UTC) elindul
+  workflow_dispatch: # Barmikor elindithatod kezzel is egy kattintassal
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Elo oldal es Sitemap generalasa
+        run: node generate-sitemap.js
+      - name: Firebase Service Account mentese
+        run: echo '${{ secrets.FIREBASE_SERVICE_ACCOUNT }}' > service-account.json
+      - name: Firebase Hosting Deploy
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: service-account.json
+        run: npx firebase-tools deploy --only hosting --project treespeedia
