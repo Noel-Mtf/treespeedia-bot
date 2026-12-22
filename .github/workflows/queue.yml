@@ -1,0 +1,22 @@
+name: queue
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+concurrency:
+  group: queue
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: cd autogen && npm install --no-audit --no-fund && node queue.mjs
+        env:
+          GEMINI_KEYS: ${{ secrets.GEMINI_KEYS }}
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          MAX_MIN: "20"
+          DAILY_CAP: "300"
