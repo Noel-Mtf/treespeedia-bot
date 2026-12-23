@@ -15,6 +15,7 @@ function body(a,v,l,views){return`<article class="art"><h1>${E(v.title)}</h1><p 
  +(v.infobox?.length?`<table>${v.infobox.map(r=>`<tr><th>${E(r.label)}</th><td>${rich(r.value,l)}</td></tr>`).join("")}</table>`:"")
  +(v.sections||[]).map(s=>`<h${s.level===3?3:2}>${E(s.title)}</h${s.level===3?3:2}>${paras(s.text,l)}`).join("")
  +(v.facts?.length?`<ul>${v.facts.map(f=>`<li>${rich(f,l)}</li>`).join("")}</ul>`:"")
+ +[["synonyms",v],["antonyms",v],["examples",v]].map(([k])=>v[k]?.length?`<ul class="${k}">${v[k].map(x=>`<li>${rich(x,l)}</li>`).join("")}</ul>`:"").join("")
  +((a.sources||[]).length?`<ol>${a.sources.filter(s=>/^https?:\/\//.test(s.uri)).map(s=>`<li><a href="${E(s.uri)}" rel="noopener nofollow">${E(s.title||s.uri)}</a></li>`).join("")}</ol>`:"")
  +`<p>${views.map(x=>`<a href="${url(a.id,x)}" hreflang="${x}">${x}</a>`).join(" · ")}</p></article>`}
 function render(shell,{lang,title,desc,canon,alts,html}){

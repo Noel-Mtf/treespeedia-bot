@@ -41,7 +41,7 @@ export async function processQueue({db,core,FieldValue,left,log=console.log,now=
    case"create":{const topic=String(req.topic||"").trim().slice(0,150);if(!topic)return{status:"failed",msg:"error"};
     let kind=req.kind==="expression"?"expression":"article";
     if(!(await core.findExisting(topic))){const ck=await core.checkTopic(topic+(req.instr?" (a kérő utasítása: "+String(req.instr).slice(0,600)+")":""));if(!ck.ok)return{status:"rejected",msg:"topic_rejected",note:ck.reason};if(ck.kind==="expression")kind="expression"}
-    const r=await core.createArticle(topic,lang,{instr:String(req.instr||"").slice(0,600),noSearchOK,kind});return{status:"done",resultId:r.id,resultLang:lang}}
+    const r=await core.createArticle(topic,lang,{instr:String(req.instr||"").slice(0,600),noSearchOK,kind,onReady:id=>req.ref.update({status:"done",resultId:id,resultLang:lang,finishedAt:TS()})});return{status:"done",resultId:r.id,resultLang:lang}}
    case"translate":{const s=await db.doc("articles/"+req.articleId).get();if(!s.exists)return{status:"failed",msg:"missing"};if(!core.hasLang({id:s.id,...s.data()},lang))await core.translateArticle(req.articleId,lang);return{status:"done",resultId:req.articleId,resultLang:lang}}
    case"rewrite":{const r=await core.rewriteArticle(req.articleId,String(req.instr||"").slice(0,600),{noSearchOK});return{status:"done",resultId:r.id}}
    case"edit":{const r=await core.applyEdit(req);return{...r,resultId:req.articleId}}
