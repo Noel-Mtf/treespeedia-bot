@@ -46,6 +46,29 @@ export function createCore({db,FieldValue,keys,model,fetchFn=fetch,log=console.l
  async function findImgs(qs){const out=[];for(const q of(qs||[]).slice(0,8)){try{const r=await fetchFn(`https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search&gsrnamespace=6&gsrlimit=4&gsrsearch=${encodeURIComponent(q.query)}&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=800`);
    const pg=Object.values((await r.json()).query?.pages||{}).sort((x,y)=>x.index-y.index);const p=pg.find(x=>/image\/(jpeg|png)/.test(x.imageinfo?.[0]?.mime)&&x.imageinfo[0].thumburl);
    if(p){const i=p.imageinfo[0],m=i.extmetadata||{};if(!out.some(o=>o.url===i.thumburl))out.push({url:i.thumburl,page:i.descriptionurl,caption:q.caption||"",credit:((m.Artist?.value||"").replace(/<[^>]*>/g,"")+" · "+(m.LicenseShortName?.value||"")).trim()})}}catch{}}return out}
+ // ---- tartalék keresés: ingyenes Wikipedia API ----
+ function wikiRelevant(topic,page){const q=norm(topic),qt=[...new Set(q.split(" ").filter(Boolean))],title=norm(page.title),body=norm(page.extract);
+  if(!q||!title||!body)return false;if((` ${title} `).includes(` ${q} `))return true;
+  const tt=new Set(title.split(" ")),bt=new Set(body.split(" ")),th=qt.filter(x=>tt.has(x)).length,bh=qt.filter(x=>bt.has(x)).length;
+  if(qt.length===1)return th===1;
+  return th>=Math.max(1,Math.ceil(qt.length*.5))&&bh>=Math.max(2,Math.ceil(qt.length*.6))}
+ async function findWikiSources(topic,lang){const out=[];for(const c of[...new Set([lc(lang)||"en","en"])]){try{
+   const u=new URL(`https://${c}.wikipedia.org/w/api.php`);u.search=new URLSearchParams({action:"query",format:"json",formatversion:"2",generator:"search",gsrnamespace:"0",gsrlimit:"5",gsrsearch:topic,prop:"extracts|info",explaintext:"1",exintro:"1",exchars:"3500",inprop:"url",redirects:"1"});
+   const r=await fetchFn(u,{headers:{"Api-User-Agent":"Treespeedia/1.0 (https://treespeedia.web.app; article generator)"}});if(!r.ok)continue;
+   const pages=(await r.json()).query?.pages||[],p=pages.find(x=>x.extract&&x.extract.trim().length>=180&&!/\(disambiguation\)/i.test(x.title||"")&&wikiRelevant(topic,x));
+   if(p){const uri=p.fullurl||`https://${c}.wikipedia.org/wiki/${encodeURIComponent(p.title.replace(/ /g,"_"))}`;if(!out.some(x=>x.uri===uri))out.push({title:p.title,uri,extract:p.extract.trim()})}
+  }catch{}}return out.slice(0,2)}
+ function wikiPrompt(prompt,sources){const p=prompt.replace("Használj Google-keresést, és csak ellenőrizhető tényeket írj le.","").replace("Használj Google-keresést.","")
+   .replace("Ha a témáról nincs megbízható információ, ne találj ki semmit, csak ennyit írd: NINCS_ADAT.","")
+   .replace("Ha a kifejezés nem létezik és a szavaiból sem érthető, csak ennyit írj: NINCS_ADAT.","");
+  if(sources.length)return p+"\n\nA Google-keresés nem adott használható forrást. Az alábbi Wikipedia-oldalakat használd külső forrásként. A forrás által alátámasztott állítások után tedd ki a megfelelő [n] jelölést; ne találj ki forrást. Ha ezek a részletek nem fedik le a témát, óvatosan egészítsd ki a meglévő tudásoddal, és ne állíts bizonytalan részleteket.\n\n"+sources.map((s,i)=>`[${i+1}] ${s.title}\nURL: ${s.uri}\n${s.extract}`).join("\n\n");
+  return p+"\n\nA Google-keresés nem adott használható forrást, és a Wikipedia API-ban sem találtam megfelelő oldalt. Készítsd el a kért lapot a már meglévő tudásod alapján; ne állítsd, hogy internetes források ellenőrizték. A bizonytalan részleteket hagyd ki vagy jelezd óvatosan. Ne válaszolj NINCS_ADAT-tal pusztán azért, mert nincs külső találat."}
+ async function draftWithFallback(prompt,topic,lang){let r,src=[];
+  try{r=await gem(prompt,{search:true});src=(r.candidates?.[0]?.groundingMetadata?.groundingChunks||[]).filter(c=>c.web?.uri).map(c=>({title:c.web.title||"",uri:c.web.uri}));if(src.length)return{r,src}}
+  catch(e){log("  Google-keresés nem használható, tartalék keresés:",e.message)}
+  const wiki=await findWikiSources(topic,lang),fallback=wikiPrompt(prompt,wiki);r=await gemW(fallback);
+  if(!wiki.length&&/NINCS_ADAT/.test(text(r))&&text(r).trim().length<200)r=await gemW(fallback+"\n\nA külső forrás hiánya önmagában nem ok a NINCS_ADAT válaszra. Készítsd el a kért enciklopédikus lapot a biztosan ismert tudásod alapján.");
+  return{r,src:wiki.map(({title,uri})=>({title,uri}))}}
  // ---- létező lap keresése ----
  async function findExisting(topic){const d=await db.doc("articles/"+slug(topic)).get();if(d.exists)return{id:d.id,...d.data()};const k=norm(topic);if(!k)return null;
   let q=await db.collection("articles").where("key","==",k).limit(1).get();if(q.empty)q=await db.collection("articles").where("aliasKeys","array-contains",k).limit(1).get();
@@ -62,20 +85,20 @@ export function createCore({db,FieldValue,keys,model,fetchFn=fetch,log=console.l
    const geo=[];for(const q of(j.places||[]).slice(0,5)){try{await sleep(1100);const r=await fetchFn("https://nominatim.openstreetmap.org/search?format=json&limit=1&q="+encodeURIComponent(q),{headers:{"User-Agent":"Treespeedia-bot (https://treespeedia.web.app)"}});const x=(await r.json())[0];if(x)geo.push({name:q,lat:+x.lat,lon:+x.lon})}catch{}}
    return{timeline:(j.timeline||[]).slice(0,10),geo}}catch(e){log("  idővonal sikertelen:",e.message);return{timeline:[],geo:[]}}}
  // ---- kifejezés (szólás, szó, szleng) ----
- async function composeExpression(topic,W0,{instr="",noSearchOK=false}={}){const WN=ename(W0);
+ async function composeExpression(topic,W0,{instr=""}={}){const WN=ename(W0);
   const dp=`Te a Treespeedia kifejezéstárának szerzője vagy. Magyarázd el ${WN} nyelven ezt a kifejezést (szólás, szó, szleng vagy szókapcsolat): „${topic}”. Használj Google-keresést. Szerkezet: rövid bevezető a jelentéssel, majd "## Jelentés", "## Eredet", "## Használat" jellegű szakaszok (a címeket is ${WN} nyelven írd). Csak ellenőrizhetőt írj; a bizonytalan eredetet jelezd. Ha a kifejezés nem létezik és a szavaiból sem érthető, csak ennyit írj: NINCS_ADAT.${instr?"\nA felhasználó kérése: "+instr:""}`;
-  let r;try{r=await gem(dp,{search:true})}catch(e){if(!e.quota)throw e;if(!noSearchOK){e.searchQuota=true;throw e}r=await gemW(dp.replace("Használj Google-keresést.",""))}
+  const{r,src}=await draftWithFallback(dp,topic,W0);
   let txt=text(r);if(/NINCS_ADAT/.test(txt)&&txt.length<200)throw Object.assign(new Error("nodata"),{code:"nodata"});
-  const md=r.candidates?.[0]?.groundingMetadata,src=(md?.groundingChunks||[]).map(c=>({title:c.web?.title||"",uri:c.web?.uri||""}));txt=cite(txt,md);
+  const md=r.candidates?.[0]?.groundingMetadata;txt=cite(txt,md);
   const a=await json(`Alakítsd ezt a kifejezés-magyarázatot JSON-ná. Minden szöveg ${WN} nyelvű (kivéve az enTitle és az images query). title: maga a kifejezés, az eredeti alakjában; enTitle: ugyanaz a kifejezés (idegen nyelvűnél se fordítsd le); a [n] forrásjelöléseket tartsd meg, újakat ne találj ki; a sections szövegében a fontos fogalmakat [[Lap címe]] jelöléssel linkeld; categories: 1–3; related: 5 rokon kifejezés vagy fogalom; facts: legfeljebb 4; synonyms: rokon értelmű szavak vagy kifejezések (üres, ha nincs); antonyms: ellentétes jelentésűek (üres, ha nincs); examples: 3 példamondat (forrásjelölés nélkül); a példák, szinonimák és ellentétek ne a sections szövegében legyenek; infobox: nyelv, szófaj, stílusréteg; images: üres; verdict: "ok".\n\n${txt}`,XSCH);
   a.sections=a.sections||[];a.infobox=a.infobox||[];a.facts=a.facts||[];await addLinks(a,W0);renum(a,src);return{a,src,grounded:a.sources.length>0}}
  // ---- cikk megírása és ellenőrzése ----
- async function compose(topic,W0,{prev=null,instr="",noSearchOK=false}={}){const WN=ename(W0);
+ async function compose(topic,W0,{prev=null,instr=""}={}){const WN=ename(W0);
   const base=prev?`\nMeglévő cikk:\n${prev.summary}\n${toSrc(prev)}\n${instr?"Kérés a javításhoz: "+instr:"Frissítsd és javítsd."}`:(instr?`\nA felhasználó kérése (ezeket vedd figyelembe): ${instr}`:"");
   const dp=`Te a Treespeedia enciklopédia szerzője vagy. Írj ${WN} nyelvű, semleges hangvételű, nagyon részletes, hosszú (legalább 1500 szavas), lexikális stílusú cikket erről: „${topic}”. A cikk teljes szövege ${WN} nyelven készüljön (a keresést bármely nyelven végezheted). Használj Google-keresést, és csak ellenőrizhető tényeket írj le. Szerkezet: bevezető bekezdés, majd 8–12 "## Szakasz" címsor ("### Alszakasz" is lehet) alapos bekezdésekkel, egy "ÉRDEKESSÉGEK:" sor pár érdekességgel, végül "INFOBOX:" sor után legfeljebb 8 "címke: érték" sor. Ha a témáról nincs megbízható információ, ne találj ki semmit, csak ennyit írd: NINCS_ADAT.${base}`;
-  let r;try{r=await gem(dp,{search:true})}catch(e){if(!e.quota)throw e;if(!noSearchOK){e.searchQuota=true;throw e}log("  keresés nélkül:",topic);r=await gemW(dp.replace("Használj Google-keresést, és csak","Csak"))}
+  const{r,src}=await draftWithFallback(dp,topic,W0);
   let txt=text(r);if(/NINCS_ADAT/.test(txt)&&txt.length<200)throw Object.assign(new Error("nodata"),{code:"nodata"});
-  const md=r.candidates?.[0]?.groundingMetadata,src=(md?.groundingChunks||[]).map(c=>({title:c.web?.title||"",uri:c.web?.uri||""}));txt=cite(txt,md);
+  const md=r.candidates?.[0]?.groundingMetadata;txt=cite(txt,md);
   let a=await json(`Te a Treespeedia szerkesztője vagy. Alább egy MI által írt cikkvázlat. A [n] jelölések forráshivatkozások: tartsd meg őket a megfelelő mondatok végén, és ne találj ki újakat. Feladatod: 1) ellenőrizd a tényszerűséget, semlegességet, nyelvhelyességet, ismétléseket; 2) javítsd a hibákat, töröld az alátámasztatlan vagy gyanús állításokat; 3) add vissza a végleges cikket JSON-ban. A cikk nyelve: ${WN}; minden szöveges mező ${WN} nyelvű legyen (kivéve az enTitle és az images query mezőt). title: a szokásos cikkcím${prev?" (változatlanul: "+prev.title+")":""}; enTitle: ugyanennek a lapnak a szokásos angol címe (ha a cikk angol nyelvű, megegyezik a title-lel${prev?"; változatlanul: "+(prev.enTitle||prev.title):""}); summary: bevezető 2–4 mondat; infobox: legfeljebb 8 sor; sections: level 2 vagy 3, a text bekezdései üres sorral elválasztva, a fontos fogalmakat [[Lap címe]] jelöléssel linkeld (sok helyen, 20–30 linkkel az egész cikkben); categories: 2–5; aliases: alternatív nevek, az angol névvel is; related: 5 kapcsolódó lapcím; facts: 5–8 rövid, hiteles érdekesség (a [n] jelölést tartsd meg, ha van forrás); images: 0–8 kép, ahány valóban hasznos, mindegyikhez angol Wikimedia Commons keresőkifejezés (query) és ${WN} nyelvű képaláírás (caption); verdict: "ok"; notes: egy rövid mondat arról, mit javítottál. A cikk legyen hosszú és részletes: ne rövidíts, inkább egészítsd ki a hiányokat ellenőrizhető tényekkel.\n\nVÁZLAT:\n${txt}`,SCH);
   a.sections=a.sections||[];a.infobox=a.infobox||[];a.facts=a.facts||[];
   if(wc(a)<1100||a.facts.length<4){try{const b=await json(`Bővítsd ezt a Treespeedia-cikket: legyen legalább 1500 szavas, 8–12 szakasszal, alszakaszokkal, részletes bekezdésekkel (történet, háttér, jelentőség, kritikák, hatás stb.), és legyen 5–8 érdekesség a facts mezőben. A cikk nyelve ${WN} marad. Csak megbízható, ellenőrizhető tényeket írj, ne találj ki semmit. A [n] forrásjelöléseket tartsd meg. A title, enTitle, categories, aliases, related és images mezők maradjanak (az images bővülhet), verdict: "ok".\n\n${JSON.stringify(a)}`,SCH);
