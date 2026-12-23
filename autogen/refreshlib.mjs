@@ -9,6 +9,6 @@ export async function refresh({db,core,log=console.log,left=()=>1e9,now=Date.now
  for(const a of due){if(left()<8*60000)break;
   try{const r=await core.rewriteArticle(a.id,"",{onlyIfBetter:true});r.skipped?out.skipped++:out.rewritten++;log("  ",r.skipped?"marad:":"frissítve:",a.title)}
   catch(e){log("  hiba:",a.title,e.message);if(e.quota||e.searchQuota)break}}
- for(const a of all.filter(a=>!a.linkedAt&&linkCount(a)<3&&!due.includes(a)).slice(0,links)){if(left()<4*60000)break;
+ for(const a of all.filter(a=>!a.linkedAt&&linkCount(a)<10&&!due.includes(a)).slice(0,links)){if(left()<4*60000)break;
   try{if(await core.linkArticle(a.id)){out.linked++;log("  linkek pótolva:",a.title)}}catch(e){log("  hiba:",a.title,e.message);if(e.quota)break}}
  return out}
