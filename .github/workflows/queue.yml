@@ -17,6 +17,8 @@ jobs:
       - run: cd autogen && npm install --no-audit --no-fund && node queue.mjs
         env:
           GEMINI_KEYS: ${{ secrets.GEMINI_KEYS }}
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+          JINA_API_KEY: ${{ secrets.JINA_API_KEY }}
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           MAX_MIN: "20"
-          DAILY_CAP: "300"
+          DAILY_CAP: "120"

@@ -17,5 +17,7 @@ jobs:
       - run: cd autogen && npm install --no-audit --no-fund && node patrol.mjs
         env:
           GEMINI_KEYS: ${{ secrets.GEMINI_KEYS }}
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+          JINA_API_KEY: ${{ secrets.JINA_API_KEY }}
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           MODEL: "gemini-3.5-flash-lite"

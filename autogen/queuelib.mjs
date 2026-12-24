@@ -1,7 +1,7 @@
 // Várólista-feldolgozó: a böngészőből érkező kéréseket (requests gyűjtemény) dolgozza fel.
 import {lc} from "./core.mjs";
 const tsMs=t=>t?.toMillis?t.toMillis():(+t||0);
-export async function processQueue({db,core,FieldValue,left,log=console.log,now=Date.now,dailyCap=300,noSearchOK=false,maxJobs=40}){
+export async function processQueue({db,core,FieldValue,left,log=console.log,now=Date.now,dailyCap=120,noSearchOK=false,maxJobs=40}){
  const TS=()=>FieldValue.serverTimestamp(),day=new Date(now()).toISOString().slice(0,10);
  const res={processed:0,done:0,failed:0,rejected:0,requeued:0};
  // --- takarítás: elakadt, régi kérések és naplók ---

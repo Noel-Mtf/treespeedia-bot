@@ -7,7 +7,7 @@ const T0=Date.now(),left=()=>MAX_MIN*60000-(Date.now()-T0);
 if(!KEYS.length)throw new Error("GEMINI_KEYS hiányzik");
 admin.initializeApp({credential:admin.credential.cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT))});admin.firestore().settings({ignoreUndefinedProperties:true});
 const db=admin.firestore(),FieldValue=admin.firestore.FieldValue;
-const core=createCore({db,FieldValue,keys:KEYS,model:MODEL,deadline:left,waitQuota:true});
+const core=createCore({db,FieldValue,keys:KEYS,model:MODEL,tavilyKey:process.env.TAVILY_API_KEY||"",jinaKey:process.env.JINA_API_KEY||"",deadline:left,waitQuota:true});
 {const mr=db.doc("meta/autogen"),ms=await mr.get();if(process.env.FORCE!=="true"&&ms.exists&&Date.now()-ms.data().ts<45*60000){console.log("Nemrég futott, kihagyom.");process.exit(0)}await mr.set({ts:Date.now()})}
 async function candidates(){const rs=await db.collection("articles").orderBy("updatedAt","desc").limit(30).get();const day=new Date().toLocaleDateString("sv-SE");const dl=await db.doc("daily/"+day).get();
  let c=[...(dl.exists?(dl.data().topics||[]).map(t=>t.title):[]),...rs.docs.flatMap(d=>d.data().related||[])].filter(Boolean);
