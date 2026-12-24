@@ -10,9 +10,10 @@ const article={
 };
 const unrelatedPage=(title)=>({title,fullurl:`https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g,"_"))}`,extract:`${title} is a separate subject. ${longText}`});
 const relevantPage={title:"Aurora Borealis",fullurl:"https://en.wikipedia.org/wiki/Aurora",extract:`The aurora borealis, also called the northern lights, is a natural light display. ${longText}`};
+const offlineArticle={title:"Photosynthesis",enTitle:"Photosynthesis",summary:"Plants use light to make sugars from carbon dioxide and water.",infobox:[],sections:[{title:"Basic idea",level:2,text:"Plants use light energy to make sugars from water and carbon dioxide."}],categories:["Science"],aliases:[],related:[],facts:[],images:[],verdict:"ok",notes:""};
 
-function setup(wikiPages,searchText=null,editedArticle=article){
- const saved=new Map(),calls=[];
+function setup(wikiPages,searchText=null,editedArticle=article,allowOffline=false,initialDocs={}){
+ const saved=new Map(),initial=new Map(Object.entries(initialDocs)),calls=[];
  const fetchFn=async(url,opts={})=>{
   const u=String(url),body=opts.body?JSON.parse(opts.body):null;
   calls.push({url:u,body});
@@ -20,7 +21,7 @@ function setup(wikiPages,searchText=null,editedArticle=article){
    if(body.tools)return searchText?{ok:true,status:200,json:async()=>typeof searchText==="string"?({candidates:[{content:{parts:[{text:searchText}]}}]}):searchText}:{ok:false,status:429,json:async()=>({error:{message:"mock search quota"}})};
    if(body.generationConfig?.responseMimeType==="application/json"){
     const prompt=body.contents[0].parts[0].text;
-    const value=prompt.includes("idővonal")?{timeline:[],places:[]}:prompt.includes("válassz ki 20–30")?{terms:[]}:editedArticle;
+    const value=prompt.includes("Forrás nélküli enciklopédia-generálás biztonsági ellenőrzője")?{ok:allowOffline,reason:allowOffline?"simple topic":"not a simple topic"}:prompt.includes("idővonal")?{timeline:[],places:[]}:prompt.includes("válassz ki 20–30")?{terms:[]}:editedArticle;
     return{ok:true,status:200,json:async()=>({candidates:[{content:{parts:[{text:JSON.stringify(value)}]}}]})};
    }
    return{ok:true,status:200,json:async()=>({candidates:[{content:{parts:[{text:"Draft composed without Google Search."}]}}]})};
@@ -29,9 +30,9 @@ function setup(wikiPages,searchText=null,editedArticle=article){
   throw new Error(`Unexpected URL: ${u}`);
  };
  const doc=path=>({
-  get:async()=>({exists:false,data:()=>undefined}),
+  get:async()=>{const value=saved.get(path)??initial.get(path);return{exists:value!==undefined,data:()=>value}},
   set:async value=>saved.set(path,value),
-  update:async value=>saved.set(path,{...(saved.get(path)||{}),...value})
+  update:async value=>saved.set(path,{...(saved.get(path)||initial.get(path)||{}),...value})
  });
  const collection=()=>({where(){return this},limit(){return this},get:async()=>({empty:true,docs:[]}),add:async()=>({id:"revision-1"})});
  const core=createCore({db:{doc,collection},FieldValue:{serverTimestamp:()=>new Date(),arrayUnion:value=>value},keys:["test-key"],model:"mock-model",fetchFn,log:()=>{}});
@@ -48,15 +49,44 @@ test("skips an irrelevant first Wikipedia result and cites the later relevant pa
  assert.equal(stored.sources[0].uri,relevantPage.fullurl);
 });
 
-test("uses no Wikipedia source when none of the results clearly match the topic",async()=>{
- const{core,saved,calls}=setup([unrelatedPage("Sahara Desert"),unrelatedPage("Amazon Rainforest")]);
- const result=await core.createArticle("Aurora Borealis","en");
- const stored=saved.get("articles/Aurora_Borealis");
- assert.equal(result.sources,0);
- assert.equal(result.grounded,false);
+test("rejects an invented Butterfly Effect Pre PTE page with irrelevant or missing sources",async()=>{
+ const irrelevant={candidates:[{content:{parts:[{text:"Unsupported draft."}]},groundingMetadata:{groundingChunks:[{web:{uri:"https://example.com/teaching-theory",title:"Unrelated Teaching Theory"}}],groundingSupports:[{segment:{endIndex:12},groundingChunkIndices:[0]}]}}]};
+ const noSource={candidates:[{content:{parts:[{text:"No grounded results."}]}}]};
+ for(const search of[irrelevant,noSource]){
+  const{core,saved}=setup([unrelatedPage("PTE testing"),unrelatedPage("Butterflies")],search);
+  await assert.rejects(core.createArticle("Butterfly Effect Pre PTE","en"),e=>e.code==="nodata");
+  assert.equal(saved.size,0);
+ }
+});
+
+test("allows a verified simple offline topic as a short page without expansions",async()=>{
+ const{core,saved,calls}=setup([],null,offlineArticle,true);
+ const result=await core.createArticle("Photosynthesis","en");
+ const stored=saved.get("articles/Photosynthesis");
+ assert.equal(result.offline,true);
+ assert.equal(stored.offline,true);
+ assert.equal(stored.grounded,false);
  assert.deepEqual(stored.sources,[]);
- assert.equal(stored.sourceCount,0);
- assert.ok(calls.some(x=>x.url.includes("generativelanguage.googleapis.com")&&!x.body?.tools&&!x.body?.generationConfig&&x.body.contents[0].parts[0].text.includes("Wikipedia API-ban sem találtam megfelelő oldalt")));
+ assert.equal(stored.sections.length,1);
+ assert.deepEqual(stored.images,[]);
+ assert.deepEqual(stored.timeline,[]);
+ assert.deepEqual(stored.geo,[]);
+ assert.ok(!calls.some(c=>c.url.includes("commons.wikimedia.org")||c.url.includes("nominatim.openstreetmap.org")));
+ const schemaPrompts=calls.filter(c=>c.body?.generationConfig).map(c=>c.body.contents[0].parts[0].text);
+ assert.ok(!schemaPrompts.some(p=>p.includes("Bővítsd")||p.includes("válassz ki 20–30")||p.includes("idővonal")));
+});
+
+test("rewrites a simple offline page without images, extras, links or follow-on translations",async()=>{
+ const previous={title:"Photosynthesis",kind:"article",lang:"en",summary:"Old summary.",sections:[{title:"Old",level:2,text:"Old text."}],langs:[],sources:[],sourceCount:0,rev:1};
+ const{core,saved,calls}=setup([],null,offlineArticle,true,{"articles/Photosynthesis":previous});
+ const result=await core.rewriteArticle("Photosynthesis","");
+ const stored=saved.get("articles/Photosynthesis");
+ assert.equal(result.offline,true);
+ assert.equal(stored.offline,true);
+ assert.deepEqual(stored.sources,[]);
+ assert.ok(!calls.some(c=>c.url.includes("commons.wikimedia.org")||c.url.includes("nominatim.openstreetmap.org")));
+ const schemaPrompts=calls.filter(c=>c.body?.generationConfig).map(c=>c.body.contents[0].parts[0].text);
+ assert.ok(!schemaPrompts.some(p=>p.includes("Bővítsd")||p.includes("válassz ki 20–30")||p.includes("idővonal")));
 });
 
 test("uses Wikipedia when a successful Google response contains no usable sources",async()=>{
@@ -80,25 +110,24 @@ test("daily topics use the requested date in their generation prompt",async()=>{
  assert.ok(calls[0].body.contents[0].parts[0].text.includes("A cél dátum: 2026-12-25"));
 });
 
-test("grounding chunk indices remain aligned when a non-web chunk comes first",async()=>{
- const search={candidates:[{content:{parts:[{text:"A fact."}]},groundingMetadata:{groundingChunks:[{retrievedContext:{uri:"ignored"}},{web:{uri:"https://example.com/source",title:"Correct source"}}],groundingSupports:[{segment:{endIndex:7},groundingChunkIndices:[1]}]}}]};
+test("accepts a relevant source only when the generated draft cites its grounding index",async()=>{
+ const search={candidates:[{content:{parts:[{text:"A fact."}]},groundingMetadata:{groundingChunks:[{retrievedContext:{uri:"ignored"}},{web:{uri:"https://example.com/aurora-borealis",title:"Aurora Borealis"}}],groundingSupports:[{segment:{endIndex:7},groundingChunkIndices:[1]}]}}]};
  const edited={...article,summary:"A fact [2].",sections:article.sections.map(s=>({...s,text:s.text.replace(/\[1\]/g,"[2]")})),facts:article.facts.map(s=>s.replace(/\[1\]/g,"[2]"))};
  const{core,saved,calls}=setup([],search,edited);
  const result=await core.createArticle("Aurora Borealis","en");
  const stored=saved.get("articles/Aurora_Borealis");
  assert.equal(result.grounded,true);
- assert.deepEqual(stored.sources,[{title:"Correct source",uri:"https://example.com/source"}]);
+ assert.deepEqual(stored.sources,[{title:"Aurora Borealis",uri:"https://example.com/aurora-borealis"}]);
  assert.equal(stored.summary,"A fact [1].");
  assert.ok(calls.some(c=>c.body?.generationConfig&&c.body.contents[0].parts[0].text.includes("A fact.[2]")));
 });
 
-test("an article without any retained citations is not marked as grounded",async()=>{
- const search={candidates:[{content:{parts:[{text:"A fact."}]},groundingMetadata:{groundingChunks:[{web:{uri:"https://example.com/source",title:"Source"}}]}}]};
+test("rejects an externally sourced draft when the final JSON drops its citations",async()=>{
+ const search={candidates:[{content:{parts:[{text:"A fact."}]},groundingMetadata:{groundingChunks:[{web:{uri:"https://example.com/aurora-borealis",title:"Aurora Borealis"}}],groundingSupports:[{segment:{endIndex:7},groundingChunkIndices:[0]}]}}]};
  const edited={...article,summary:"An uncited fact.",sections:article.sections.map(s=>({...s,text:s.text.replace(/\[1\]/g,"")})),facts:article.facts.map(s=>s.replace(/\[1\]/g,""))};
  const{core,saved}=setup([],search,edited);
- const result=await core.createArticle("Aurora Borealis","en");
- assert.equal(result.grounded,false);
- assert.equal(saved.get("articles/Aurora_Borealis").sourceCount,0);
+ await assert.rejects(core.createArticle("Aurora Borealis","en"),e=>e.code==="nodata");
+ assert.equal(saved.size,0);
 });
 
 test("daily generation tolerates an invalid requested date",async()=>{
