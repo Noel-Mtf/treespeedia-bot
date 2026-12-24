@@ -9,14 +9,14 @@ export function tokens(s){const out=[],n=norm(String(s||""));
 export const shard=t=>t.codePointAt(0).toString(16);
 const plain=t=>String(t||"").replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g,(m,a,b)=>b||a).replace(/\*\*/g,"").replace(/\[\d+\]/g,"");
 const url=(id,l)=>(l?"/"+l:"")+"/page/"+encodeURIComponent(id);
-const rich=(t,l)=>E(t).replace(/\*\*(.+?)\*\*/g,"<b>$1</b>").replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g,(m,a,b)=>`<a href="${url(slug(a.replace(/&amp;/g,"&")),l)}">${b||a}</a>`).replace(/\[\d+\]/g,"");
+const rich=(t,l)=>E(t).replace(/\*\*(.+?)\*\*/g,"<b>$1</b>").replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g,(m,a,b)=>`<a href="${url(slug(a.replace(/&amp;/g,"&")),l)}">${b||a}</a>`).replace(/\[(\d+)\]/g,(m,n)=>`<sup><a href="#ref-${n}" aria-label="Source ${n}">[${n}]</a></sup>`);
 const paras=(t,l)=>String(t||"").split(/\n{2,}/).filter(Boolean).map(p=>`<p>${rich(p,l)}</p>`).join("");
 function body(a,v,l,views){return`<article class="art"><h1>${E(v.title)}</h1><p class="lead">${rich(v.summary,l)}</p>`
  +(v.infobox?.length?`<table>${v.infobox.map(r=>`<tr><th>${E(r.label)}</th><td>${rich(r.value,l)}</td></tr>`).join("")}</table>`:"")
  +(v.sections||[]).map(s=>`<h${s.level===3?3:2}>${E(s.title)}</h${s.level===3?3:2}>${paras(s.text,l)}`).join("")
  +(v.facts?.length?`<ul>${v.facts.map(f=>`<li>${rich(f,l)}</li>`).join("")}</ul>`:"")
  +[["synonyms",v],["antonyms",v],["examples",v]].map(([k])=>v[k]?.length?`<ul class="${k}">${v[k].map(x=>`<li>${rich(x,l)}</li>`).join("")}</ul>`:"").join("")
- +((a.sources||[]).length?`<ol>${a.sources.filter(s=>/^https?:\/\//.test(s.uri)).map(s=>`<li><a href="${E(s.uri)}" rel="noopener nofollow">${E(s.title||s.uri)}</a></li>`).join("")}</ol>`:"")
+ +((a.sources||[]).length?`<ol id="refs" class="refs">${a.sources.map((s,i)=>`<li id="ref-${i+1}">${/^https?:\/\//.test(s.uri||"")?`<a href="${E(s.uri)}" rel="noopener nofollow">${E(s.title||s.uri)}</a>`:E(s.title||s.uri||"")}</li>`).join("")}</ol>`:"")
  +`<p>${views.map(x=>`<a href="${url(a.id,x)}" hreflang="${x}">${x}</a>`).join(" · ")}</p></article>`}
 function render(shell,{lang,title,desc,canon,alts,html}){
  const must=(s,re,to)=>{if(!re.test(s))throw new Error("Az index.html-ből hiányzik: "+re);return s.replace(re,()=>to)};
