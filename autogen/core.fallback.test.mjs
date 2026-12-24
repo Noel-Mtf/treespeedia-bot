@@ -17,12 +17,12 @@ const offlineHuArticle={...expandedOfflineArticle,title:"Fotoszintézis",enTitle
 const translatedArticle={title:"Photosynthesis",summary:"Plants use light to make sugars.",infobox:[],sections:[{title:"Overview",level:2,text:"Plants use light energy."}],facts:[],related:[],timeline:[],synonyms:[],antonyms:[],examples:[]};
 
 function setup(wikiPages,searchText=null,editedArticle=article,allowOffline=false,initialDocs={},options={}){
- const saved=new Map(),initial=new Map(Object.entries(initialDocs)),calls=[];
+ const saved=new Map(),initial=new Map(Object.entries(initialDocs)),calls=[],logs=[];
  const fetchFn=async(url,opts={})=>{
   const u=String(url),body=opts.body?JSON.parse(opts.body):null;
-  calls.push({url:u,body});
+  calls.push({url:u,body,headers:opts.headers});
   if(u.includes("generativelanguage.googleapis.com")){
-   if(body.tools)return searchText?{ok:true,status:200,json:async()=>typeof searchText==="string"?({candidates:[{content:{parts:[{text:searchText}]}}]}):searchText}:{ok:false,status:429,json:async()=>({error:{message:"mock search quota"}})};
+   if(body.tools)return searchText?{ok:true,status:200,json:async()=>typeof searchText==="string"?({candidates:[{content:{parts:[{text:searchText}]}}]}):searchText}:{ok:false,status:options.searchStatus||429,json:async()=>options.searchError||({error:{message:"mock search quota"}})};
    if(body.generationConfig?.responseMimeType==="application/json"){
     const prompt=body.contents[0].parts[0].text;
     let value;
@@ -46,11 +46,35 @@ function setup(wikiPages,searchText=null,editedArticle=article,allowOffline=fals
   update:async value=>saved.set(path,{...(saved.get(path)||initial.get(path)||{}),...value})
  });
  const collection=()=>({where(){return this},limit(){return this},get:async()=>({empty:true,docs:[]}),add:async()=>({id:"revision-1"})});
- const core=createCore({db:{doc,collection},FieldValue:{serverTimestamp:()=>new Date(),arrayUnion:value=>value},keys:["test-key"],model:"mock-model",fetchFn,log:()=>{}});
- return{core,saved,calls};
+ const core=createCore({db:{doc,collection},FieldValue:{serverTimestamp:()=>new Date(),arrayUnion:value=>value},keys:options.keys||["test-key"],model:options.model||"mock-model",fetchFn,log:(...args)=>logs.push(args)});
+ return{core,saved,calls,logs};
 }
 
 const isGoogleSearch=call=>Boolean(call.body?.tools);
+
+test("logs sanitized structured Gemini 429 diagnostics for each rotated key",async()=>{
+ const apiKey="AIzaSyA1abcdefghijklmnopqrstuv",projectId="private-project-123",projectNumber="12345678901234567890",keys=["key-alpha-secret","key-beta-secret"];
+ const searchError={error:{code:429,status:"RESOURCE_EXHAUSTED",message:`Quota exceeded for project:${projectId} projects/${projectNumber}; key ${apiKey}`,details:[
+  {"@type":"type.googleapis.com/google.rpc.ErrorInfo",reason:"RATE_LIMIT_EXCEEDED",domain:"googleapis.com",metadata:{service:"generativelanguage.googleapis.com",method:"google.ai.generativelanguage.v1beta.GenerativeService.GenerateContent",consumer:`projects/${projectNumber}`,quota_metric:"generativelanguage.googleapis.com/generate_content_free_tier_requests",quota_limit:"GenerateRequestsPerMinutePerProjectPerModel-FreeTier",quota_limit_value:"20",quota_dimensions:{model:"gemini-3.5-flash-lite",location:"global",project_id:projectId}}},
+  {"@type":"type.googleapis.com/google.rpc.QuotaFailure",violations:[{subject:`project:${projectNumber}`,description:`Limit reached for projects/${projectId}`}]}]}};
+ const{core,logs,calls}=setup([],null,article,false,{}, {keys,model:"gemini-3.5-flash-lite",searchError});
+ await assert.rejects(core.createArticle("Aurora Borealis","en"),e=>e.code==="nodata");
+ const diagnostics=logs.filter(([message])=>message==="Gemini 429 quota diagnostics:").map(([,detail])=>detail);
+ assert.equal(diagnostics.length,2);
+ assert.deepEqual(diagnostics.map(d=>[d.keyIndex,d.keyCount]),[[1,2],[2,2]]);
+ assert.ok(diagnostics.every(d=>d.model==="gemini-3.5-flash-lite"&&d.httpStatus===429&&d.apiCode===429&&d.apiStatus==="RESOURCE_EXHAUSTED"));
+ const info=diagnostics[0].quotaDetails.find(d=>d.type.includes("ErrorInfo"));
+ assert.equal(info.reason,"RATE_LIMIT_EXCEEDED");
+ assert.equal(info.quotaMetric,"generativelanguage.googleapis.com/generate_content_free_tier_requests");
+ assert.equal(info.quotaLimit,"GenerateRequestsPerMinutePerProjectPerModel-FreeTier");
+ assert.equal(info.quotaLimitValue,"20");
+ assert.deepEqual(info.quotaDimensions,{model:"gemini-3.5-flash-lite",location:"global"});
+ const failure=diagnostics[0].quotaDetails.find(d=>d.type.includes("QuotaFailure"));
+ assert.equal(failure.violations[0].subject,"project=[redacted]");
+ const logged=JSON.stringify(logs);
+ for(const secret of[...keys,apiKey,projectId,projectNumber])assert.ok(!logged.includes(secret),`diagnostics leaked ${secret}`);
+ assert.deepEqual(calls.filter(isGoogleSearch).map(c=>c.headers["x-goog-api-key"]),keys);
+});
 
 test("skips an irrelevant first Wikipedia result and cites the later relevant page",async()=>{
  const{core,saved,calls}=setup([unrelatedPage("Sahara Desert"),relevantPage]);
