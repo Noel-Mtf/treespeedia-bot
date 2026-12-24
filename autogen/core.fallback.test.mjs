@@ -8,11 +8,15 @@ const article={
  sections:Array.from({length:8},(_,i)=>({title:`Section ${i+1}`,level:2,text:`Supported statement [1]. ${longText}`})),
  categories:["Science"],aliases:[],related:[],facts:["Fact [1]","Fact 2","Fact 3","Fact 4","Fact 5"],images:[],verdict:"ok",notes:""
 };
-const unrelatedPage=(title)=>({title,fullurl:`https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g,"_"))}`,extract:`${title} is a separate subject. ${longText}`});
+const unrelatedPage=title=>({title,fullurl:`https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g,"_"))}`,extract:`${title} is a separate subject. ${longText}`});
 const relevantPage={title:"Aurora Borealis",fullurl:"https://en.wikipedia.org/wiki/Aurora",extract:`The aurora borealis, also called the northern lights, is a natural light display. ${longText}`};
 const offlineArticle={title:"Photosynthesis",enTitle:"Photosynthesis",summary:"Plants use light to make sugars from carbon dioxide and water.",infobox:[],sections:[{title:"Basic idea",level:2,text:"Plants use light energy to make sugars from water and carbon dioxide."}],categories:["Science"],aliases:[],related:[],facts:[],images:[],verdict:"ok",notes:""};
+const longOfflineText=Array.from({length:260},(_,i)=>`stable detail ${i}`).join(" ");
+const expandedOfflineArticle={...offlineArticle,summary:"Photosynthesis is a process in which plants and some other organisms use light energy to convert carbon dioxide and water into sugars and oxygen.",sections:["Overview","Inputs and outputs","Role of light","Importance"].map(title=>({title,level:2,text:`A widely taught basic explanation of photosynthesis. ${longOfflineText}`})),facts:["It uses light energy.","It uses carbon dioxide.","It uses water.","It produces sugars."]};
+const offlineHuArticle={...expandedOfflineArticle,title:"Fotoszintézis",enTitle:"Photosynthesis"};
+const translatedArticle={title:"Photosynthesis",summary:"Plants use light to make sugars.",infobox:[],sections:[{title:"Overview",level:2,text:"Plants use light energy."}],facts:[],related:[],timeline:[],synonyms:[],antonyms:[],examples:[]};
 
-function setup(wikiPages,searchText=null,editedArticle=article,allowOffline=false,initialDocs={}){
+function setup(wikiPages,searchText=null,editedArticle=article,allowOffline=false,initialDocs={},options={}){
  const saved=new Map(),initial=new Map(Object.entries(initialDocs)),calls=[];
  const fetchFn=async(url,opts={})=>{
   const u=String(url),body=opts.body?JSON.parse(opts.body):null;
@@ -21,7 +25,14 @@ function setup(wikiPages,searchText=null,editedArticle=article,allowOffline=fals
    if(body.tools)return searchText?{ok:true,status:200,json:async()=>typeof searchText==="string"?({candidates:[{content:{parts:[{text:searchText}]}}]}):searchText}:{ok:false,status:429,json:async()=>({error:{message:"mock search quota"}})};
    if(body.generationConfig?.responseMimeType==="application/json"){
     const prompt=body.contents[0].parts[0].text;
-    const value=prompt.includes("Forrás nélküli enciklopédia-generálás biztonsági ellenőrzője")?{ok:allowOffline,reason:allowOffline?"simple topic":"not a simple topic"}:prompt.includes("idővonal")?{timeline:[],places:[]}:prompt.includes("válassz ki 20–30")?{terms:[]}:editedArticle;
+    let value;
+    if(prompt.includes("pontos jelentésellenőrzője"))value=options.meaningDecision||{ok:allowOffline,exactMatch:allowOffline,confidence:allowOffline?"high":"low",definition:allowOffline?"Photosynthesis is the process by which plants use light to make sugars from water and carbon dioxide.":"",reason:allowOffline?"simple topic":"not a simple topic"};
+    else if(prompt.includes("Független, forrás nélküli cikkellenőr"))value=options.verifyDecision||{ok:allowOffline,topicMatch:allowOffline,confidence:allowOffline?"high":"low",reason:allowOffline?"topic matches":"uncertain"};
+    else if(prompt.includes("Fordítsd le ezt a Treespeedia-enciklopédiás cikket"))value=options.translation||translatedArticle;
+    else if(prompt.includes("Bővítsd"))value=options.expandedArticle||editedArticle;
+    else if(prompt.includes("idővonal"))value={timeline:[],places:[]};
+    else if(prompt.includes("válassz ki 20–30"))value={terms:[]};
+    else value=editedArticle;
     return{ok:true,status:200,json:async()=>({candidates:[{content:{parts:[{text:JSON.stringify(value)}]}}]})};
    }
    return{ok:true,status:200,json:async()=>({candidates:[{content:{parts:[{text:"Draft composed without Google Search."}]}}]})};
@@ -39,14 +50,17 @@ function setup(wikiPages,searchText=null,editedArticle=article,allowOffline=fals
  return{core,saved,calls};
 }
 
+const isGoogleSearch=call=>Boolean(call.body?.tools);
+
 test("skips an irrelevant first Wikipedia result and cites the later relevant page",async()=>{
- const{core,saved}=setup([unrelatedPage("Sahara Desert"),relevantPage]);
+ const{core,saved,calls}=setup([unrelatedPage("Sahara Desert"),relevantPage]);
  const result=await core.createArticle("Aurora Borealis","en");
  const stored=saved.get("articles/Aurora_Borealis");
  assert.equal(result.sources,1);
  assert.equal(result.grounded,true);
  assert.equal(stored.sources[0].title,"Aurora Borealis");
  assert.equal(stored.sources[0].uri,relevantPage.fullurl);
+ assert.ok(!calls.some(isGoogleSearch));
 });
 
 test("rejects an invented Butterfly Effect Pre PTE page with irrelevant or missing sources",async()=>{
@@ -59,42 +73,73 @@ test("rejects an invented Butterfly Effect Pre PTE page with irrelevant or missi
  }
 });
 
-test("allows a verified simple offline topic as a short page without expansions",async()=>{
- const{core,saved,calls}=setup([],null,offlineArticle,true);
+test("allows an exact offline topic to expand beyond 200 words without images or extras",async()=>{
+ const{core,saved,calls}=setup([],null,offlineArticle,true,{}, {expandedArticle:expandedOfflineArticle});
  const result=await core.createArticle("Photosynthesis","en");
  const stored=saved.get("articles/Photosynthesis");
  assert.equal(result.offline,true);
  assert.equal(stored.offline,true);
  assert.equal(stored.grounded,false);
+ assert.equal(stored.sourceCount,0);
  assert.deepEqual(stored.sources,[]);
- assert.equal(stored.sections.length,1);
+ assert.ok(`${stored.summary} ${stored.sections.map(s=>s.text).join(" ")}`.split(/\s+/).length>200);
+ assert.equal(stored.sections.length,4);
  assert.deepEqual(stored.images,[]);
  assert.deepEqual(stored.timeline,[]);
  assert.deepEqual(stored.geo,[]);
  assert.ok(!calls.some(c=>c.url.includes("commons.wikimedia.org")||c.url.includes("nominatim.openstreetmap.org")));
  const schemaPrompts=calls.filter(c=>c.body?.generationConfig).map(c=>c.body.contents[0].parts[0].text);
- assert.ok(!schemaPrompts.some(p=>p.includes("Bővítsd")||p.includes("válassz ki 20–30")||p.includes("idővonal")));
+ assert.ok(schemaPrompts.some(p=>p.includes("Bővítsd")&&p.includes("nincs rögzített szó- vagy szakaszkorlát")));
+ assert.ok(schemaPrompts.some(p=>p.includes("Független, forrás nélküli cikkellenőr")));
 });
 
-test("rewrites a simple offline page without images, extras, links or follow-on translations",async()=>{
- const previous={title:"Photosynthesis",kind:"article",lang:"en",summary:"Old summary.",sections:[{title:"Old",level:2,text:"Old text."}],langs:[],sources:[],sourceCount:0,rev:1};
- const{core,saved,calls}=setup([],null,offlineArticle,true,{"articles/Photosynthesis":previous});
+test("automatically creates an English translation for a new offline Hungarian page",async()=>{
+ const{core,saved}=setup([],null,offlineHuArticle,true,{}, {expandedArticle:offlineHuArticle});
+ const result=await core.createArticle("Fotoszintézis","hu");
+ assert.equal(result.offline,true);
+ assert.ok(saved.has("articles/Photosynthesis/tr/en"));
+ assert.equal(saved.get("articles/Photosynthesis/tr/en").title,"Photosynthesis");
+ assert.ok(saved.get("articles/Photosynthesis").langs.includes("en"));
+});
+
+test("rewrites an offline page and refreshes its existing translation",async()=>{
+ const previous={title:"Photosynthesis",enTitle:"Photosynthesis",kind:"article",lang:"en",summary:"Old summary.",sections:[{title:"Old",level:2,text:"Old text."}],langs:["hu"],sources:[],sourceCount:0,rev:1};
+ const{core,saved,calls}=setup([],null,offlineArticle,true,{"articles/Photosynthesis":previous},{expandedArticle:expandedOfflineArticle});
  const result=await core.rewriteArticle("Photosynthesis","");
  const stored=saved.get("articles/Photosynthesis");
  assert.equal(result.offline,true);
  assert.equal(stored.offline,true);
  assert.deepEqual(stored.sources,[]);
+ assert.ok(saved.has("articles/Photosynthesis/tr/hu"));
  assert.ok(!calls.some(c=>c.url.includes("commons.wikimedia.org")||c.url.includes("nominatim.openstreetmap.org")));
- const schemaPrompts=calls.filter(c=>c.body?.generationConfig).map(c=>c.body.contents[0].parts[0].text);
- assert.ok(!schemaPrompts.some(p=>p.includes("Bővítsd")||p.includes("válassz ki 20–30")||p.includes("idővonal")));
 });
 
-test("uses Wikipedia when a successful Google response contains no usable sources",async()=>{
+test("rejects low-confidence and ambiguous offline meanings",async()=>{
+ const decisions=[
+  {ok:true,exactMatch:true,confidence:"medium",definition:"A plausible but uncertain meaning for this topic."},
+  {ok:true,exactMatch:false,confidence:"high",definition:"Several common meanings may match this title."}
+ ];
+ for(const meaningDecision of decisions){
+  const{core,saved}=setup([],null,offlineArticle,true,{}, {meaningDecision});
+  await assert.rejects(core.createArticle("Mercury","en"),e=>e.code==="nodata");
+  assert.equal(saved.size,0);
+ }
+});
+
+test("does not save an offline draft when the final verifier is uncertain",async()=>{
+ const{core,saved,calls}=setup([],null,offlineArticle,true,{}, {expandedArticle:expandedOfflineArticle,verifyDecision:{ok:true,topicMatch:true,confidence:"medium",reason:"not certain"}});
+ await assert.rejects(core.createArticle("Photosynthesis","en"),e=>e.code==="nodata");
+ assert.equal(saved.size,0);
+ assert.ok(calls.some(c=>c.body?.generationConfig&&c.body.contents[0].parts[0].text.includes("Független, forrás nélküli cikkellenőr")));
+});
+
+test("uses a relevant Wikipedia result before a successful Google response without citations",async()=>{
  const search={candidates:[{content:{parts:[{text:"Search without grounding."}]}}]};
- const{core,saved}=setup([relevantPage],search);
+ const{core,saved,calls}=setup([relevantPage],search);
  const result=await core.createArticle("Aurora Borealis","en");
  assert.equal(result.grounded,true);
  assert.equal(saved.get("articles/Aurora_Borealis").sources[0].uri,relevantPage.fullurl);
+ assert.ok(!calls.some(isGoogleSearch));
 });
 
 test("daily topics use the requested date in their generation prompt",async()=>{
@@ -110,7 +155,7 @@ test("daily topics use the requested date in their generation prompt",async()=>{
  assert.ok(calls[0].body.contents[0].parts[0].text.includes("A cél dátum: 2026-12-25"));
 });
 
-test("accepts a relevant source only when the generated draft cites its grounding index",async()=>{
+test("accepts a relevant Google source only when the draft cites its grounding index",async()=>{
  const search={candidates:[{content:{parts:[{text:"A fact."}]},groundingMetadata:{groundingChunks:[{retrievedContext:{uri:"ignored"}},{web:{uri:"https://example.com/aurora-borealis",title:"Aurora Borealis"}}],groundingSupports:[{segment:{endIndex:7},groundingChunkIndices:[1]}]}}]};
  const edited={...article,summary:"A fact [2].",sections:article.sections.map(s=>({...s,text:s.text.replace(/\[1\]/g,"[2]")})),facts:article.facts.map(s=>s.replace(/\[1\]/g,"[2]"))};
  const{core,saved,calls}=setup([],search,edited);
@@ -122,9 +167,9 @@ test("accepts a relevant source only when the generated draft cites its groundin
  assert.ok(calls.some(c=>c.body?.generationConfig&&c.body.contents[0].parts[0].text.includes("A fact.[2]")));
 });
 
-test("rejects an externally sourced draft when the final JSON drops its citations",async()=>{
+test("rejects a Google-grounded draft when the final JSON drops its citations",async()=>{
  const search={candidates:[{content:{parts:[{text:"A fact."}]},groundingMetadata:{groundingChunks:[{web:{uri:"https://example.com/aurora-borealis",title:"Aurora Borealis"}}],groundingSupports:[{segment:{endIndex:7},groundingChunkIndices:[0]}]}}]};
- const edited={...article,summary:"An uncited fact.",sections:article.sections.map(s=>({...s,text:s.text.replace(/\[1\]/g,"")})),facts:article.facts.map(s=>s.replace(/\[1\]/g,""))};
+ const edited={...article,summary:"An uncited fact.",sections:article.sections.map(s=>({...s,text:s.text.replace(/\[1\]/g," ")})),facts:article.facts.map(s=>s.replace(/\[1\]/g," "))};
  const{core,saved}=setup([],search,edited);
  await assert.rejects(core.createArticle("Aurora Borealis","en"),e=>e.code==="nodata");
  assert.equal(saved.size,0);
