@@ -38,6 +38,7 @@ function setup(wikiPages,searchText=null,editedArticle=article,allowOffline=fals
    return{ok:true,status:200,json:async()=>({candidates:[{content:{parts:[{text:"Draft composed without Google Search."}]}}]})};
   }
   if(u.includes("api.tavily.com/search"))return options.tavilyStatus&&options.tavilyStatus!==200?{ok:false,status:options.tavilyStatus,json:async()=>({detail:{error:"mock Tavily error"}})}:{ok:true,status:200,json:async()=>options.tavilyResponse||{results:[]}};
+  if(u==="https://api.keirolabs.cloud/api/v2/search/lite")return options.keirolabsStatus&&options.keirolabsStatus!==200?{ok:false,status:options.keirolabsStatus,json:async()=>({error:"mock Keirolabs error"})}:{ok:true,status:200,json:async()=>options.keirolabsResponse||{results:[]}};
   if(u.startsWith("https://s.jina.ai/"))return options.jinaStatus&&options.jinaStatus!==200?{ok:false,status:options.jinaStatus,json:async()=>({detail:{error:"mock Jina error"}})}:{ok:true,status:200,json:async()=>options.jinaResponse||{data:[]}};
   if(u.includes("wikipedia.org"))return{ok:true,status:200,json:async()=>({query:{pages:wikiPages}})};
   throw new Error(`Unexpected URL: ${u}`);
@@ -181,6 +182,7 @@ test("uses a relevant Wikipedia result before a successful Google response witho
  assert.equal(saved.get("articles/Aurora_Borealis").sources[0].uri,relevantPage.fullurl);
  assert.ok(!calls.some(isGoogleSearch));
  assert.ok(!calls.some(c=>c.url.includes("api.tavily.com")||c.url.startsWith("https://s.jina.ai/")));
+ assert.ok(calls.findIndex(c=>c.url==="https://api.keirolabs.cloud/api/v2/search/lite")<calls.findIndex(c=>c.url.includes("wikipedia.org")));
 });
 
 test("uses Tavily sources first when the optional key is configured",async()=>{
@@ -193,35 +195,50 @@ test("uses Tavily sources first when the optional key is configured",async()=>{
  assert.equal(tavily.headers.Authorization,"Bearer tvly-test-secret");
  assert.equal(tavily.body.search_depth,"basic");
  assert.ok(calls.some(c=>c.body?.contents?.[0]?.parts?.[0]?.text.includes(page.title)));
+ assert.ok(!calls.some(c=>c.url==="https://api.keirolabs.cloud/api/v2/search/lite"||c.url.startsWith("https://s.jina.ai/")||c.url.includes("wikipedia.org")||isGoogleSearch(c)));
+ });
+
+test("uses keyless Keirolabs Search Lite after Tavily fails and before Jina",async()=>{
+ const page={title:"Aurora Borealis guide",url:"https://science.example.org/aurora-borealis",snippet:`Aurora Borealis, also called the northern lights, is a natural light display in Earth's sky. ${longText}`};
+ const{core,saved,calls}=setup([],null,article,false,{}, {tavilyKey:"tvly-test-secret",jinaKey:"jina-test-secret",tavilyStatus:432,keirolabsResponse:{results:[page]}});
+ const result=await core.createArticle("Aurora Borealis","en");
+ assert.equal(result.sources,1);
+ assert.equal(saved.get("articles/Aurora_Borealis").sources[0].uri,page.url);
+ const tavilyIndex=calls.findIndex(c=>c.url==="https://api.tavily.com/search"),liteIndex=calls.findIndex(c=>c.url==="https://api.keirolabs.cloud/api/v2/search/lite");
+ assert.ok(tavilyIndex>=0&&liteIndex>tavilyIndex);
+ assert.deepEqual(calls[liteIndex].body,{query:"Aurora Borealis",count:5});
+ assert.deepEqual(calls[liteIndex].headers,{"Content-Type":"application/json"});
  assert.ok(!calls.some(c=>c.url.startsWith("https://s.jina.ai/")||c.url.includes("wikipedia.org")||isGoogleSearch(c)));
 });
 
-test("falls through Tavily quota exhaustion to Jina Search",async()=>{
+test("falls through Tavily and keyless Keirolabs Lite to Jina Search",async()=>{
  const page={title:"Aurora Borealis facts",url:"https://astronomy.example.org/aurora-borealis",content:`Aurora Borealis, also called the northern lights, is a visible atmospheric phenomenon. ${longText}`};
  const{core,saved,calls,logs}=setup([],null,article,false,{}, {tavilyKey:"tvly-test-secret",jinaKey:"jina-test-secret",tavilyStatus:432,jinaResponse:{data:[page]}});
  const result=await core.createArticle("Aurora Borealis","en");
  assert.equal(result.sources,1);
  assert.equal(saved.get("articles/Aurora_Borealis").sources[0].uri,page.url);
- const tavilyIndex=calls.findIndex(c=>c.url==="https://api.tavily.com/search"),jinaIndex=calls.findIndex(c=>c.url.startsWith("https://s.jina.ai/"));
- assert.ok(tavilyIndex>=0&&jinaIndex>tavilyIndex);
+ const tavilyIndex=calls.findIndex(c=>c.url==="https://api.tavily.com/search"),liteIndex=calls.findIndex(c=>c.url==="https://api.keirolabs.cloud/api/v2/search/lite"),jinaIndex=calls.findIndex(c=>c.url.startsWith("https://s.jina.ai/"));
+ assert.ok(tavilyIndex>=0&&liteIndex>tavilyIndex&&jinaIndex>liteIndex);
+ assert.equal(calls[liteIndex].headers.Authorization,undefined);
  assert.equal(calls[jinaIndex].headers.Authorization,"Bearer jina-test-secret");
  assert.ok(!calls.some(c=>c.url.includes("wikipedia.org")||isGoogleSearch(c)));
  const logged=JSON.stringify(logs);
  assert.ok(!logged.includes("tvly-test-secret")&&!logged.includes("jina-test-secret"));
 });
 
-test("does not allow source-free save when Tavily and Jina are unavailable and noSearchOK=false",async()=>{
+test("does not allow source-free save when keyless search fails and optional Jina is unset with noSearchOK=false",async()=>{
  const previous={...article,kind:"article",lang:"en",langs:[],sources:[],sourceCount:0,rev:1};
  const scenarios=[
   {run:core=>core.createArticle("Aurora Borealis","en",{noSearchOK:false}),initialDocs:{}},
   {run:core=>core.rewriteArticle("Aurora_Borealis","",{noSearchOK:false}),initialDocs:{"articles/Aurora_Borealis":previous}}
  ];
  for(const scenario of scenarios){
-  const{core,saved,calls}=setup([],null,article,false,scenario.initialDocs,{tavilyKey:"tvly-test-secret",jinaKey:"jina-test-secret",tavilyStatus:432,jinaStatus:429});
+  const{core,saved,calls}=setup([],null,article,false,scenario.initialDocs,{tavilyKey:"tvly-test-secret",tavilyStatus:432,keirolabsStatus:429});
   await assert.rejects(scenario.run(core),e=>e.code==="nodata");
   assert.equal(saved.size,0);
   assert.ok(calls.some(c=>c.url==="https://api.tavily.com/search"));
-  assert.ok(calls.some(c=>c.url.startsWith("https://s.jina.ai/")));
+  assert.ok(calls.some(c=>c.url==="https://api.keirolabs.cloud/api/v2/search/lite"));
+  assert.ok(!calls.some(c=>c.url.startsWith("https://s.jina.ai/")));
   assert.ok(calls.some(isGoogleSearch));
   assert.ok(!calls.some(c=>c.body?.generationConfig&&c.body.contents[0].parts[0].text.includes("pontos jelentésellenőrzője")));
  }
@@ -234,6 +251,7 @@ test("rejects external search results matching only part of a composite topic",a
  await assert.rejects(core.createArticle("Butterfly Effect Pre PTE","en",{noSearchOK:false}),e=>e.code==="nodata");
  assert.equal(saved.size,0);
  assert.ok(calls.some(c=>c.url==="https://api.tavily.com/search"));
+ assert.ok(calls.some(c=>c.url==="https://api.keirolabs.cloud/api/v2/search/lite"));
  assert.ok(calls.some(c=>c.url.startsWith("https://s.jina.ai/")));
  assert.ok(calls.some(isGoogleSearch));
 });
