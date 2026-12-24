@@ -157,6 +157,20 @@ test("does not save an offline draft when the final verifier is uncertain",async
  assert.ok(calls.some(c=>c.body?.generationConfig&&c.body.contents[0].parts[0].text.includes("Független, forrás nélküli cikkellenőr")));
 });
 
+test("explicit noSearchOK=false blocks offline creation and rewriting after search quota failure",async()=>{
+ const topicArticle={...offlineArticle,title:"Studielink",enTitle:"Studielink"},previous={...topicArticle,kind:"article",lang:"en",langs:[],sources:[],sourceCount:0,rev:1};
+ const scenarios=[
+  {run:core=>core.createArticle("Studielink","en",{noSearchOK:false}),initialDocs:{}},
+  {run:core=>core.rewriteArticle("Studielink","",{noSearchOK:false}),initialDocs:{"articles/Studielink":previous}}
+ ];
+ for(const scenario of scenarios){
+  const{core,saved,calls}=setup([],null,topicArticle,true,scenario.initialDocs);
+  await assert.rejects(scenario.run(core),e=>e.code==="nodata");
+  assert.equal(saved.size,0);
+  assert.ok(!calls.some(c=>c.body?.generationConfig&&c.body.contents[0].parts[0].text.includes("pontos jelentésellenőrzője")));
+ }
+});
+
 test("uses a relevant Wikipedia result before a successful Google response without citations",async()=>{
  const search={candidates:[{content:{parts:[{text:"Search without grounding."}]}}]};
  const{core,saved,calls}=setup([relevantPage],search);
